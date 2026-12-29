@@ -1,0 +1,93 @@
+---
+- name: Despliegue de T-Pot CE en AlmaLinux 10
+  hosts: tpot_srv
+  become: true
+  vars:
+    tpot_user: "almalinux"          # Cambia por tu usuario sudo (no root)
+    tpot_dir: "/home/{{ tpot_user }}/tpotce"
+    tpot_repo: "https://github.com/telekom-security/tpotce.git"
+    tpot_flavor: "STANDARD" 
+
+  tasks:
+    - name: Actualizar todos los paquetes del sistema
+      ansible.builtin.dnf:
+        name: "*"
+        state: latest
+        update_cache: true
+
+    - name: Instalar EPEL release
+      ansible.builtin.dnf:
+        name: epel-release
+        state: present
+
+    - name: Instalar dependencias base (git, curl, python3, herramientas)
+      ansible.builtin.dnf:
+        name:
+          - git
+          - curl
+          - wget
+          - python3
+          - python3-pip
+          - python3-pexpect
+          - tar
+          - gzip
+          - net-tools
+          - lsof
+        state: present
+
+    - name: Configurar SELinux en modo permissive (evita bloqueos con Docker/T-Pot)
+      ansible.posix.selinux:
+        policy: targeted
+        state: permissive
+      register: selinux_status
+
+    - name: Deshabilitar firewalld (T-Pot gestiona sus propias reglas de red)
+      ansible.builtin.systemd:
+        name: firewalld
+        state: stopped
+        enabled: false
+      failed_when: false
+
+    - name: Verificar que el usuario {{ tpot_user }} exista
+      ansible.builtin.user:
+        name: "{{ tpot_user }}"
+        groups: wheel
+        append: true
+        state: present
+
+    - name: Clonar el repositorio oficial de T-Pot CE
+      ansible.builtin.git:
+        repo: "{{ tpot_repo }}"
+        dest: "{{ tpot_dir }}"
+        version: master
+        force: true
+      become_user: "{{ tpot_user }}"
+
+    - name: Dar permisos de ejecución al script de instalación
+      ansible.builtin.file:
+        path: "{{ tpot_dir }}/install.sh"
+        mode: "0755"
+        owner: "{{ tpot_user }}"
+        group: "{{ tpot_user }}"
+
+    - name: Aviso previo a la instalación interactiva o desatendida
+      ansible.builtin.debug:
+        msg: >
+          El entorno está listo en {{ tpot_dir }}.
+          Se iniciará la instalación de T-Pot ({{ tpot_flavor }}).
+          NOTA: El instalador descargará Docker y las imágenes, y luego cambiará el puerto SSH a 64295.
+
+    - name: Ejecutar instalador de T-Pot CE
+      ansible.builtin.command: "./install.sh"
+      args:
+        chdir: "{{ tpot_dir }}"
+      become_user: "{{ tpot_user }}"
+      register: tpot_install_out
+      changed_when: "'T-Pot' in tpot_install_out.stdout or tpot_install_out.rc == 0"
+      # Si el instalador falla por pedir confirmación interactiva en esta versión,
+      # puedes ejecutarlo manualmente o usar ansible.builtin.expect.
+      ignore_errors: true
+
+    - name: Mostrar salida del instalador
+      ansible.builtin.debug:
+        var: tpot_install_out.stdout_lines
